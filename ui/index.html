@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
+<title>BeamNG Content Manager</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>BeamNG Content Manager</header>
+<aside>
+  <nav id="nav"></nav>
+  <div class="foot">
+    <button id="openDir">Ouvrir le dossier mods</button>
+    <button id="chooseDir">Changer de dossier</button>
+    <button id="play" class="primary">Lancer BeamNG</button>
+  </div>
+</aside>
+<main>
+  <div class="bar">
+    <input id="search" type="search" placeholder="Rechercher un mod" aria-label="Rechercher un mod">
+    <button id="add" class="primary">Ajouter des mods</button>
+  </div>
+  <div id="grid"></div>
+</main>
+<div id="drop"><p>Dépose pour installer</p></div>
+<div id="toasts" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

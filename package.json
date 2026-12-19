@@ -1,0 +1,29 @@
+{
+  "name": "beamng-content-manager",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Installe et gère les mods BeamNG.drive par glisser-déposer",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "build": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "local.beamng.contentmanager",
+    "productName": "BeamNG Content Manager",
+    "files": [
+      "main.js",
+      "preload.js",
+      "core.js",
+      "ui/**"
+    ],
+    "win": {
+      "target": "portable"
+    }
+  }
+}
