@@ -63,12 +63,19 @@ function render() {
 }
 
 async function install(paths) {
+  let cancelled = false;
   for (const p of paths) {
+    if (cancelled) break;
+    const job = crypto.randomUUID();
     const name = p.split(/[\\/]/).pop();
     const busy = toast(`Installation de ${name}…`, 'busy');
-    const r = await api.install(p);
+    const stop = el('button', { textContent: 'Annuler', ariaLabel: `Annuler l'installation de ${name}` });
+    stop.onclick = () => { cancelled = true; stop.disabled = true; stop.textContent = 'Annulation…'; api.cancel(job); };
+    busy.append(stop);
+    const r = await api.install(p, job);
     busy.remove();
-    if (!r.ok) toast(`${name} : ${r.error}`, 'err');
+    if (r.cancelled) toast(`Installation de ${name} annulée`);
+    else if (!r.ok) toast(`${name} : ${r.error}`, 'err');
     else toast(r.data.length > 1 ? `${name} : ${r.data.length} mods installés` : `${name} est installé`);
   }
   if (paths.length) refresh();

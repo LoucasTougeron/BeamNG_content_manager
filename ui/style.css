@@ -42,5 +42,7 @@ body.drag #drop { opacity: 1; }
 #toasts { position: fixed; right: 20px; bottom: 20px; display: grid; gap: 8px; width: 340px; }
 .toast { background: #23262d; border-radius: 10px; padding: 12px 14px; box-shadow: 0 8px 24px #0008; overflow-wrap: anywhere; }
 .toast.err { background: #4a1f1f; }
-.toast.busy { color: var(--dim); }
+.toast.busy { color: var(--dim); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.toast.busy button { background: var(--line); color: var(--text); padding: 5px 10px; flex-shrink: 0; }
+.toast.busy button:hover { background: #3a3e48; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

@@ -1,6 +1,7 @@
 // Logique d'installation, sans dépendance à Electron.
 const fs = require('fs/promises');
-const { existsSync, readFileSync } = require('fs');
+const { existsSync, readFileSync, createReadStream, createWriteStream } = require('fs');
+const { pipeline } = require('stream/promises');
 const path = require('path');
 const os = require('os');
 const { promisify } = require('util');
@@ -13,12 +14,14 @@ const ROOTS = new Set(['vehicles', 'levels', 'art', 'shaders', 'lua', 'ui', 'scr
   'assets', 'sounds', 'core', 'renderer', 'postfx', 'campaigns', 'floweditor', 'trackeditor', 'mod_info']);
 const EXECUTABLE = /\.(exe|dll|bat|cmd|com|ps1|vbs|js[ce]|msi|scr|lnk|reg)$/i;
 const MAX_DEPTH = 4;
+// Un tar.exe interrompu peut garder ses fichiers ouverts un court instant.
+const RM = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
 
 const tar = (args, opts = {}) =>
   execFile(TAR, args, { maxBuffer: 128 * 1024 * 1024, windowsHide: true, ...opts });
 
-async function listArchive(file) {
-  const { stdout } = await tar(['-tf', file]);
+async function listArchive(file, signal) {
+  const { stdout } = await tar(['-tf', file], { signal });
   return stdout.split(/\r?\n/).filter(Boolean).map((e) => e.replace(/\\/g, '/').replace(/^\.\//, ''));
 }
 
@@ -117,66 +120,76 @@ class Manager {
   }
 
   // Renvoie la liste des ids installés ; une archive peut contenir plusieurs mods.
-  async install(src, depth = 0) {
+  async install(src, { signal, depth = 0 } = {}) {
+    signal?.throwIfAborted();
     if (depth > MAX_DEPTH) return [];
     const st = await fs.stat(src);
     const name = safeName(path.basename(src).replace(ARCHIVE, ''));
-    if (st.isDirectory()) return this.installDir(src, name, depth);
+    if (st.isDirectory()) return this.installDir(src, name, depth, signal);
     if (!ARCHIVE.test(src)) throw new Error('Format non pris en charge (zip, 7z, rar ou dossier)');
 
     let entries;
-    try { entries = await listArchive(src); } catch { throw new Error('Archive illisible, corrompue ou protégée'); }
-    if (/\.zip$/i.test(src) && isModRoot(entries)) return [await this.place(src, `${name}.zip`)];
+    try { entries = await listArchive(src, signal); } catch { signal?.throwIfAborted(); throw new Error('Archive illisible, corrompue ou protégée'); }
+    if (/\.zip$/i.test(src) && isModRoot(entries)) return [await this.place(src, `${name}.zip`, '', signal)];
 
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'bcm-'));
     try {
-      await tar(['-xf', src, '-C', tmp]).catch(() => { throw new Error('Extraction impossible'); });
-      const ids = await this.installDir(tmp, name, depth);
+      await tar(['-xf', src, '-C', tmp], { signal }).catch(() => { signal?.throwIfAborted(); throw new Error('Extraction impossible'); });
+      const ids = await this.installDir(tmp, name, depth, signal);
       if (!ids.length && depth === 0) throw new Error('Aucun contenu BeamNG trouvé');
       return ids;
     } finally {
-      await fs.rm(tmp, { recursive: true, force: true });
+      await fs.rm(tmp, RM);
     }
   }
 
-  async installDir(dir, name, depth) {
+  async installDir(dir, name, depth, signal) {
     const items = await fs.readdir(dir, { withFileTypes: true });
     if (items.some((i) => i.isDirectory() && ROOTS.has(i.name.toLowerCase()))) {
-      return [await this.place(dir, `unpacked/${name}`)];
+      return [await this.place(dir, `unpacked/${name}`, '', signal)];
     }
     // Dossier de véhicule livré sans son parent « vehicles ».
     if (items.some((i) => i.isFile() && /\.jbeam$/i.test(i.name))) {
-      return [await this.place(dir, `unpacked/${name}`, `vehicles/${name}`)];
+      return [await this.place(dir, `unpacked/${name}`, `vehicles/${name}`, signal)];
     }
     const ids = [];
     if (depth < MAX_DEPTH) {
       for (const i of items) {
         const p = path.join(dir, i.name);
-        if (i.isDirectory()) ids.push(...await this.installDir(p, safeName(i.name), depth + 1));
-        else if (i.isFile() && ARCHIVE.test(i.name)) ids.push(...await this.install(p, depth + 1));
+        if (i.isDirectory()) ids.push(...await this.installDir(p, safeName(i.name), depth + 1, signal));
+        else if (i.isFile() && ARCHIVE.test(i.name)) ids.push(...await this.install(p, { signal, depth: depth + 1 }));
       }
     }
     if (!ids.length && depth === 0) throw new Error('Aucun contenu BeamNG trouvé');
     return ids;
   }
 
-  async place(src, id, inner = '') {
+  async place(src, id, inner, signal) {
     const dest = path.join(this.on, id);
     if (path.resolve(src).toLowerCase() === path.resolve(dest).toLowerCase()) return id;
     // Copie complète d'abord, remplacement ensuite : un échec ne casse pas la version en place.
     const part = path.join(this.off, `.part-${process.pid}-${Date.now()}`);
     try {
       await fs.mkdir(this.off, { recursive: true });
-      await fs.cp(src, path.join(part, inner), {
-        recursive: true,
-        filter: async (f) => f === src || (!EXECUTABLE.test(f) && !(await fs.lstat(f)).isSymbolicLink()),
-      });
+      if ((await fs.stat(src)).isDirectory()) {
+        await fs.cp(src, path.join(part, inner), {
+          recursive: true,
+          filter: async (f) => {
+            signal?.throwIfAborted();
+            return f === src || (!EXECUTABLE.test(f) && !(await fs.lstat(f)).isSymbolicLink());
+          },
+        });
+      } else {
+        await pipeline(createReadStream(src), createWriteStream(part), { signal });
+      }
+      // Dernier point d'annulation : le remplacement qui suit doit aller au bout.
+      signal?.throwIfAborted();
       await fs.mkdir(path.dirname(dest), { recursive: true });
       await fs.rm(dest, { recursive: true, force: true });
       await fs.rename(part, dest);
       await fs.rm(path.join(this.off, id), { recursive: true, force: true });
     } finally {
-      await fs.rm(part, { recursive: true, force: true });
+      await fs.rm(part, RM);
     }
     return id;
   }

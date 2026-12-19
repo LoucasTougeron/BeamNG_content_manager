@@ -78,3 +78,34 @@ test('ids hors du dossier mods refusés', () => {
     assert.throws(() => mgr.resolve(id, true), /invalide/);
   }
 });
+
+test('annulation : copie et extraction interrompues sans trace', async () => {
+  await mgr.install(archive('big.zip', ['vehicles/old/a.jbeam']));
+  const before = fs.readFileSync(path.join(mgr.on, 'big.zip'));
+  const src = tree('big', ['vehicles/car/a.jbeam']);
+  fs.writeFileSync(path.join(src, 'vehicles/car/data.bin'), require('crypto').randomBytes(64 * 1024 * 1024));
+  const z = path.join(dir, 'new', 'big.zip');
+  fs.mkdirSync(path.dirname(z));
+  execFileSync(TAR, ['-a', '-cf', z, '-C', src, 'vehicles']);
+  // Même contenu dans un dossier enveloppant : passe par l'extraction.
+  const wrapped = path.join(dir, 'wrapped.zip');
+  execFileSync(TAR, ['-a', '-cf', wrapped, '-C', dir, 'big']);
+
+  const temps = () => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('bcm-'));
+  const known = new Set(temps());
+  const abortWhen = async (file, started) => {
+    const ac = new AbortController();
+    let seen = false;
+    const t = setInterval(() => { if (started()) { seen = true; ac.abort(); } }, 1);
+    await assert.rejects(mgr.install(file, { signal: ac.signal }), { name: 'AbortError' });
+    clearInterval(t);
+    assert.ok(seen);
+  };
+  await abortWhen(z, () => fs.readdirSync(mgr.off).some((f) => f.startsWith('.part-')));
+  await abortWhen(wrapped, () => temps().some((f) => !known.has(f)));
+
+  assert.deepEqual(fs.readFileSync(path.join(mgr.on, 'big.zip')), before);
+  assert.deepEqual(fs.readdirSync(mgr.off), []);
+  assert.deepEqual(temps().filter((f) => !known.has(f)), []);
+  assert.equal((await mgr.list()).length, 1);
+});

@@ -19,19 +19,26 @@ function explain(e) {
 
 // Une opération à la fois : évite deux écritures simultanées sur le même mod.
 let queue = Promise.resolve();
-function handle(name, fn) {
-  ipcMain.handle(name, (_e, ...args) => {
-    const run = queue.then(async () => {
-      try { return { ok: true, data: await fn(...args) }; } catch (e) { return { ok: false, error: explain(e) }; }
-    });
-    queue = run;
-    return run;
+function enqueue(fn) {
+  queue = queue.then(async () => {
+    try { return { ok: true, data: await fn() }; } catch (e) { return { ok: false, error: explain(e) }; }
   });
+  return queue;
 }
+const handle = (name, fn) => ipcMain.handle(name, (_e, ...args) => enqueue(() => fn(...args)));
 const need = () => { if (!mgr) throw new Error('Choisis d\'abord le dossier BeamNG'); return mgr; };
 
 handle('list', async () => ({ dir: userDir, mods: mgr ? await mgr.list() : [] }));
-handle('install', (p) => need().install(String(p)));
+const jobs = new Map();
+ipcMain.handle('install', async (_e, p, job) => {
+  const ac = new AbortController();
+  jobs.set(job, ac);
+  const r = await enqueue(() => need().install(String(p), { signal: ac.signal }));
+  jobs.delete(job);
+  return !r.ok && ac.signal.aborted ? { ok: false, cancelled: true } : r;
+});
+// Hors de la file d'attente, sinon l'annulation attendrait la fin de l'installation.
+ipcMain.handle('cancel', (_e, job) => { jobs.get(job)?.abort(); });
 handle('toggle', (id, on) => need().toggle(id, !!on));
 handle('remove', (id, on) => shell.trashItem(need().resolve(id, !!on)));
 handle('pick', async () => {
@@ -57,7 +64,7 @@ handle('play', () => shell.openExternal('steam://rungameid/284160'));
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (win) { win.restore(); win.focus(); } });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { jobs.forEach((ac) => ac.abort()); queue.then(() => app.quit()); });
 
 app.whenReady().then(() => {
   let saved;
